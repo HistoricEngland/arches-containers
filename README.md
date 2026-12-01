@@ -82,6 +82,8 @@ act [OPTIONS] COMMAND [ARGS]...
 
 1. Open a browser and navigate to `http://localhost:8002` once setup and webpack builds are complete.
 
+Configurations for 7.6 and higher pin the database image to `linux/amd64`. On Apple Silicon and other ARM hosts, Docker must support running amd64 containers through emulation. Existing projects are not updated automatically: add `platform: linux/amd64` under the database service in `docker-compose-dependencies.yml` and in `docker-compose-persist-dependencies.yml` if you use it.
+
 ### Create a Project
 
 Steps to create a new container project.

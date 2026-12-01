@@ -13,6 +13,7 @@ services:
     db-{{project_urlsafe}}-{{project_hash}}:
       container_name: db-{{project_urlsafe}}-{{project_hash}}
       image: postgis/postgis:14-3.2
+      platform: linux/amd64
       volumes:
         - postgres-data-{{project_hash}}:/var/lib/postgresql/data
         - postgres-log-{{project_hash}}:/var/log/postgresql
