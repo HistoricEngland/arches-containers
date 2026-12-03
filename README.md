@@ -16,6 +16,12 @@ These arches-container projects can be shared with others or stored in a version
 
 It can also be used to generate VSCode debug configurations to allow debugging code inside the containers.
 
+## Requirements
+
+- **Python 3.9 or later**, with `pip` to install Arches Containers.
+- **Git**, with the `git` command available on your `PATH` so Arches Containers can clone and manage repositories.
+- **Docker with Docker Compose**, or a compatible alternative that provides the `docker` and `docker compose` commands. The container engine must be running when you use `act up`.
+
 ## Installation
 
 Throughout the documentation, the concept of a **_workspace_** is mentioned. This is the root working directory where the Arches projects and core repos sit.
