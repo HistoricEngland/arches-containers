@@ -51,7 +51,7 @@ RUN mkdir $NVM_DIR
 
 # install nvm
 # https://github.com/nvm-sh/nvm#install-script
-RUN curl --silent -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.4/install.sh | bash -
+RUN curl --silent -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash -
 
 # install node and npm
 RUN . $NVM_DIR/nvm.sh \
