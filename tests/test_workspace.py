@@ -3,6 +3,7 @@ import os
 import shutil
 import json
 import platform
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 from arches_containers.utils.workspace import (
@@ -41,20 +42,29 @@ def workspace_with_project(temp_workspace):
     temp_workspace.create_project(project_name, make_create_args())
     return temp_workspace, project_name
 
-def get_platform_line(yaml_path):
-    if not os.path.exists(yaml_path):
-        return None
-    with open(yaml_path) as f:
-        for line in f:
-            if 'platform:' in line:
-                return line.rstrip('\n')
-    return None
+def assert_dependency_platforms(project_path, version, *, arm64_enabled):
+    for filename in ("docker-compose-dependencies.yml", "docker-compose-persist-dependencies.yml"):
+        with open(os.path.join(project_path, filename)) as f:
+            services = re.split(r"^    [\w-]+:[ \t]*$", f.read(), flags=re.MULTILINE)
+
+        def platform_lines(name):
+            service, = [
+                block for block in services
+                if f"      container_name: {name}-" in block
+            ]
+            return re.findall(r"^      (#?platform: [^\n]+)$", service, flags=re.MULTILINE)
+
+        assert platform_lines("db") == ["platform: linux/amd64"], filename
+        expected = []
+        if version.startswith("8."):
+            expected = ["platform: linux/arm64" if arm64_enabled else "#platform: linux/arm64"]
+        assert platform_lines("elasticsearch") == expected, filename
 
 class TestAcWorkspace:
     def test_workspace_creation(self, temp_workspace):
         assert os.path.exists(os.path.join(temp_workspace.path, AC_DIRECTORY_NAME))
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
     def test_create_project(self, temp_workspace, monkeypatch, version):
         args = make_create_args(version=version, organization="archesproject", branch="main")
         # Simulate arm64
@@ -64,19 +74,14 @@ class TestAcWorkspace:
         assert project["arches_repo_organization"] == "archesproject"
         assert project["arches_repo_branch"] == "main"
         assert project[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "test-project"
-        # Check platform line uncommented for arm64 if present
-        compose_path = os.path.join(temp_workspace._get_ac_directory_path(), "test_project", "docker-compose-dependencies.yml")
-        line = get_platform_line(compose_path)
-        if line is not None:
-            assert line.strip().startswith("platform: linux/arm64") or line.strip().startswith("#platform: linux/arm64")
+        project_path = os.path.join(temp_workspace._get_ac_directory_path(), "test_project")
+        assert_dependency_platforms(project_path, version, arm64_enabled=True)
         # Simulate amd64
         monkeypatch.setattr(platform, "machine", lambda: "x86_64")
         project2 = temp_workspace.create_project("test_project2", args)
         assert project2[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "test-project2"
-        compose_path2 = os.path.join(temp_workspace._get_ac_directory_path(), "test_project2", "docker-compose-dependencies.yml")
-        line2 = get_platform_line(compose_path2)
-        if line2 is not None:
-            assert line2.strip().startswith("#platform: linux/arm64")
+        project_path2 = os.path.join(temp_workspace._get_ac_directory_path(), "test_project2")
+        assert_dependency_platforms(project_path2, version, arm64_enabled=False)
 
     @pytest.mark.parametrize("version", ["7.6", "8.0"])
     def test_create_project_with_custom_repo_name(self, temp_workspace, version):
@@ -87,37 +92,30 @@ class TestAcWorkspace:
 
         assert project[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "custom-repo"
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
-    def test_export_project(self, workspace_with_project, tmp_path, monkeypatch, version):
-        workspace, project_name = workspace_with_project
+    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
+    def test_export_project(self, temp_workspace, tmp_path, monkeypatch, version):
+        project_name = "test_project"
         repo_path = tmp_path / "test_repo"
         repo_path.mkdir()
-        # Simulate arm64
         monkeypatch.setattr(platform, "machine", lambda: "arm64")
-        workspace.export_project(project_name, str(repo_path))
-        exported_compose = os.path.join(repo_path, f".ac_{project_name}", "docker-compose-dependencies.yml")
-        line = get_platform_line(exported_compose)
-        if line is not None:
-            assert line.strip().startswith("#platform: linux/arm64")
+        temp_workspace.create_project(project_name, make_create_args(version=version))
+        temp_workspace.export_project(project_name, str(repo_path))
+        assert_dependency_platforms(repo_path / f".ac_{project_name}", version, arm64_enabled=False)
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
-    def test_import_project(self, workspace_with_project, tmp_path, monkeypatch, version):
-        workspace, project_name = workspace_with_project
+    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
+    def test_import_project(self, temp_workspace, tmp_path, monkeypatch, version):
+        project_name = "test_project"
         repo_path = tmp_path / "test_repo"
         repo_path.mkdir()
-        # First export the project
-        workspace.export_project(project_name, str(repo_path))
-        # Delete original project
-        workspace.delete_project(project_name)
-        # Simulate arm64
+        monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+        temp_workspace.create_project(project_name, make_create_args(version=version))
+        temp_workspace.export_project(project_name, str(repo_path))
+        temp_workspace.delete_project(project_name)
         monkeypatch.setattr(platform, "machine", lambda: "arm64")
-        # Import project back
-        workspace.import_project(project_name, str(repo_path), new_hash=False)
-        assert project_name in workspace.list_projects()
-        compose_path = os.path.join(workspace._get_ac_directory_path(), project_name, "docker-compose-dependencies.yml")
-        line = get_platform_line(compose_path)
-        if line is not None:
-            assert line.strip().startswith("platform: linux/arm64")
+        temp_workspace.import_project(project_name, str(repo_path), new_hash=False)
+        assert project_name in temp_workspace.list_projects()
+        project_path = os.path.join(temp_workspace._get_ac_directory_path(), project_name)
+        assert_dependency_platforms(project_path, version, arm64_enabled=True)
 
     def test_import_project_rewrites_paths_when_repo_dir_differs_from_project_name(self, workspace_with_project, tmp_path):
         """Importing from a directory whose name differs from project_name (e.g. act-configs structure)
