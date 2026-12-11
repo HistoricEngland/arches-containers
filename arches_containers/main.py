@@ -7,7 +7,7 @@ from slugify import slugify
 from arches_containers import AC_VERSION as arches_containers_version
 from arches_containers.manage import compose_project, initialize_project, status, shell_container, logs_container
 import arches_containers.utils.arches_repo_helper as arches_repo_helper
-from arches_containers.utils.workspace import AcWorkspace, AcSettings, AcProject, AcProjectAttributes, _is_version_supported
+from arches_containers.utils.workspace import AcWorkspace, AcSettings, AcProject, AcProjectAttributes, _is_version_supported, validate_project_name
 from arches_containers.utils.create_launch_config import generate_launch_config
 from arches_containers.utils.logger import AcOutputManager
 
@@ -95,7 +95,7 @@ def main():
     
     # Sub-parser for the create command
     parser_create = subparsers.add_parser("create", help="Create a new container project", formatter_class=parser.formatter_class)
-    parser_create.add_argument("-p", "--project_name", required=False, default=None, help="The name of the project. This value will be slugified to lowercase with underscore separators")
+    parser_create.add_argument("-p", "--project_name", required=False, default=None, help="The name of the project. This value will be slugified to lowercase with underscore separators and must start with a letter.")
     parser_create.add_argument("-v", "--version", "--ver", required=False, default=None, help="The arches version the project will be using (major.minor format)")
     parser_create.add_argument("-r", "--repo_name", help="The name of the local repository folder to create for the project. v7.6 and higher only.")
     parser_create.add_argument("-o", "--organization", default="archesproject", help="The GitHub organization of the arches repo (default: archesproject)")
@@ -195,12 +195,22 @@ def main():
     if args.command == "create":
         if args.project_name is None:
             AcOutputManager.write("▶️  Create Project")
-            AcOutputManager.write("  Enter a project name (e.g. 'My Arches Project'). This will be slugified to lowercase with underscores (e.g. 'my_arches_project').")
-            entered = _prompt_for_text("  Project name: ")
-            if entered is None:
-                AcOutputManager.write("Creation cancelled.")
-                exit(0)
-            args.project_name = entered
+            AcOutputManager.write("  Enter a project name (e.g. 'My Arches Project'). This will be slugified to lowercase with underscores (e.g. 'my_arches_project') and must start with a letter.")
+            while True:
+                entered = _prompt_for_text("  Project name: ")
+                if entered is None:
+                    AcOutputManager.write("Creation cancelled.")
+                    exit(0)
+                _, error = validate_project_name(entered)
+                if error:
+                    AcOutputManager.failed_step(error)
+                    continue
+                args.project_name = entered
+                break
+        else:
+            _, error = validate_project_name(args.project_name)
+            if error:
+                AcOutputManager.fail(error)
         if args.version is None:
             version_items = ac_workspace.list_available_versions()
             AcOutputManager.write("  Select an Arches version for your project:")

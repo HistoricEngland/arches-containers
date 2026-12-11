@@ -1,3 +1,4 @@
+import keyword
 import platform
 import re
 import os, json, sys
@@ -48,6 +49,41 @@ REPLACE_TOKEN = "{{project}}"
 REPLACE_TOKEN_URLSAFE = "{{project_urlsafe}}"
 REPLACE_TOKEN_REPO = "{{project_repo_directory}}"
 REPLACE_TOKEN_HASH = "{{project_hash}}"
+
+
+def validate_project_name(project_name):
+    """
+    Normalize and validate a project name for Django/Arches compatibility.
+
+    Returns (slugified_name, error_message). When valid, error_message is None.
+    """
+    if project_name is None or not str(project_name).strip():
+        return "", "Project name is required."
+
+    slugified = slugify(text=str(project_name), separator="_")
+    if not slugified:
+        return (
+            "",
+            f"'{project_name}' is not a valid project name. "
+            "Project names must be a valid Python identifier starting with a letter (a-z), "
+            "containing only lowercase letters, numbers, and underscores.",
+        )
+
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", slugified) or not slugified.isidentifier():
+        return (
+            slugified,
+            f"'{slugified}' is not a valid project name. "
+            "Project names must be a valid Python identifier starting with a letter (a-z), "
+            "containing only lowercase letters, numbers, and underscores.",
+        )
+
+    if keyword.iskeyword(slugified):
+        return (
+            slugified,
+            f"'{slugified}' is not a valid project name because it is a reserved Python keyword.",
+        )
+
+    return slugified, None
 
 
 def _version_supports_project_hash(arches_version: str) -> bool:
@@ -455,12 +491,10 @@ class AcWorkspace:
         Creates a new project directory.
         '''
 
-        if project_name is None or project_name == "":
-            AcOutputManager.fail("Project name is required.")
+        project_name, error = validate_project_name(project_name)
+        if error:
+            AcOutputManager.fail(error)
 
-        # the project must be a valid slug where the only allowed characters are letters, numbers, and underscores. It must start with a letter. it must be lowercase.
-        # create a function to slugify the project name
-        project_name = slugify(text=project_name, separator="_")
         urlsafe_name = self._get_urlsafe_project_name(project_name)
         repo_name = args.repo_name if args.repo_name else urlsafe_name
 

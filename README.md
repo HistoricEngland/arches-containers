@@ -106,7 +106,7 @@ cd /path/to/workspace
 act create -p <project_name> -v <version> [-r <repo_name>] [-o <organization>] [--activate]
 ```
 
-- `-p`, `--project_name`: The name of the project. This value will be slugified to lowercase with underscore separators. If omitted, you will be prompted to enter one.
+- `-p`, `--project_name`: The name of the project. This value will be slugified to lowercase with underscore separators and must be a valid Python identifier starting with a letter (a-z). If omitted, you will be prompted to enter one.
 - `-v`, `--version`, `--ver`: The Arches version the project will be using (major.minor format). If omitted, you will be presented with a list of available versions sourced from the bundled templates, sorted newest-first. Unsupported versions are labelled.
 - `-r`, `--repo_name`: The name of the local repository folder to create for the project. v7.6 and higher only.
 - `-o`, `--organization`: The GitHub organization of the Arches repo (default: archesproject).
