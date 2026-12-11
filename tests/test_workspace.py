@@ -16,6 +16,7 @@ from arches_containers.utils.workspace import (
     _generate_project_hash,
     _version_supports_project_hash,
     _is_version_supported,
+    validate_project_name,
 )
 
 
@@ -470,3 +471,78 @@ class TestIsVersionSupported:
     def test_invalid_version_returns_false(self):
         assert _is_version_supported("invalid") is False
         assert _is_version_supported("") is False
+
+
+class TestValidateProjectName:
+    @pytest.mark.parametrize(
+        "raw_name,expected",
+        [
+            ("my_project", "my_project"),
+            ("My Arches Project", "my_arches_project"),
+            ("v81-143-test", "v81_143_test"),
+            ("a1", "a1"),
+        ],
+    )
+    def test_valid_project_names(self, raw_name, expected):
+        slugified, error = validate_project_name(raw_name)
+        assert slugified == expected
+        assert error is None
+
+    @pytest.mark.parametrize("raw_name", ["81_143_test", "76-143-node", "123", "1project"])
+    def test_leading_digit_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+        assert "starting with a letter" in error
+
+    @pytest.mark.parametrize("raw_name", [None, "", "   ", "!!!", "___"])
+    def test_empty_or_symbol_only_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+
+    @pytest.mark.parametrize("raw_name", ["class", "import", "def", "Return"])
+    def test_python_keyword_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+        assert "reserved Python keyword" in error
+
+    @pytest.mark.parametrize("invalid_name", ["81_143_test", "class", "", "!!!"])
+    def test_create_project_rejects_invalid_name_without_creating_directory(self, temp_workspace, invalid_name):
+        with patch("arches_containers.utils.workspace.AcOutputManager.fail", side_effect=SystemExit(1)) as mock_fail:
+            with pytest.raises(SystemExit):
+                temp_workspace.create_project(invalid_name, make_create_args(version="8.1"))
+
+        mock_fail.assert_called_once()
+        assert temp_workspace.list_projects() == []
+
+    def test_cli_create_rejects_invalid_flag_name_before_version_prompt(self, monkeypatch):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["arches-containers", "create", "-p", "81_143_test"])
+        with patch("arches_containers.main.AcWorkspace") as mock_workspace, \
+             patch("arches_containers.main.AcOutputManager") as mock_output, \
+             patch("arches_containers.main._interactive_project_select") as mock_select:
+            mock_output.fail.side_effect = SystemExit(1)
+
+            with pytest.raises(SystemExit):
+                main()
+
+            mock_output.fail.assert_called_once()
+            assert "81_143_test" in mock_output.fail.call_args[0][0]
+            mock_select.assert_not_called()
+            mock_workspace.return_value.create_project.assert_not_called()
+
+    def test_cli_create_interactive_reprompts_on_invalid_name(self, monkeypatch):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["arches-containers", "create", "-v", "8.1"])
+        with patch("arches_containers.main.AcWorkspace") as mock_workspace, \
+             patch("arches_containers.main.AcOutputManager") as mock_output, \
+             patch("arches_containers.main._prompt_for_text", side_effect=["81_143_test", "v81_143_test"]):
+            mock_workspace.return_value.create_project.return_value.project_name = "v81_143_test"
+
+            main()
+
+            mock_output.failed_step.assert_called_once()
+            assert "81_143_test" in mock_output.failed_step.call_args[0][0]
+            mock_workspace.return_value.create_project.assert_called_once()
+            assert mock_workspace.return_value.create_project.call_args[0][0] == "v81-143-test"
