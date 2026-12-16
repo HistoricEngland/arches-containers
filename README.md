@@ -22,6 +22,10 @@ It can also be used to generate VSCode debug configurations to allow debugging c
 - **Git**, with the `git` command available on your `PATH` so Arches Containers can clone and manage repositories.
 - **Docker with Docker Compose**, or a compatible alternative that provides the `docker` and `docker compose` commands. The container engine must be running when you use `act up`.
 
+> ℹ️ - Some dependencies require the use of amd64 images, so if you are running Apple Silicon or other arm based devices you will need to ensure that you have enabled x86 support in your container engine.
+> 
+> Apple Silicon user may also wish to set the default platform environment variable as amd64 using `export DOCKER_DEFAULT_PLATFORM=linux/amd64` or adding it to your default .bashrc or .zshrc file (see [Docker documentation](https://docs.docker.com/reference/cli/docker/#environment-variables)).
+
 ## Installation
 
 Throughout the documentation, the concept of a **_workspace_** is mentioned. This is the root working directory where the Arches projects and core repos sit.
