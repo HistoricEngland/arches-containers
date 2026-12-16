@@ -6,6 +6,10 @@ import platform
 import re
 from types import SimpleNamespace
 from unittest.mock import patch
+from arches_containers.utils.supported_versions import (
+    SUPPORTED_ARCHES_VERSIONS,
+    is_version_supported,
+)
 from arches_containers.utils.workspace import (
     AcWorkspace, 
     AcSettings, 
@@ -15,7 +19,6 @@ from arches_containers.utils.workspace import (
     REPLACE_TOKEN_HASH,
     _generate_project_hash,
     _version_supports_project_hash,
-    _is_version_supported,
     validate_project_name,
 )
 
@@ -65,7 +68,31 @@ class TestAcWorkspace:
     def test_workspace_creation(self, temp_workspace):
         assert os.path.exists(os.path.join(temp_workspace.path, AC_DIRECTORY_NAME))
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
+    def test_available_versions_exclude_removed_template(self, temp_workspace):
+        versions = {
+            entry["version"]: entry["display_name"]
+            for entry in temp_workspace.list_available_versions()
+        }
+        assert "8.0" not in versions
+        assert set(SUPPORTED_ARCHES_VERSIONS) <= versions.keys()
+        assert all(versions[version] == version for version in SUPPORTED_ARCHES_VERSIONS)
+        assert versions["7.5"] == "7.5 (unsupported)"
+
+    def test_cli_create_rejects_removed_template(self, temp_workspace, monkeypatch, capsys):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["act", "create", "-p", "removed_template", "-v", "8.0"])
+
+        with pytest.raises(SystemExit) as error:
+            main()
+
+        assert error.value.code == 1
+        assert "Arches version 8.0 not supported." in capsys.readouterr().out
+        assert not os.path.exists(
+            os.path.join(temp_workspace.path, AC_DIRECTORY_NAME, "removed_template")
+        )
+
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_create_project(self, temp_workspace, monkeypatch, version):
         args = make_create_args(version=version, organization="archesproject", branch="main")
         # Simulate arm64
@@ -84,7 +111,7 @@ class TestAcWorkspace:
         project_path2 = os.path.join(temp_workspace._get_ac_directory_path(), "test_project2")
         assert_dependency_platforms(project_path2, version, arm64_enabled=False)
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_create_project_with_custom_repo_name(self, temp_workspace, version):
         project = temp_workspace.create_project(
             "test_project",
@@ -93,7 +120,7 @@ class TestAcWorkspace:
 
         assert project[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "custom-repo"
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_export_project(self, temp_workspace, tmp_path, monkeypatch, version):
         project_name = "test_project"
         repo_path = tmp_path / "test_repo"
@@ -103,7 +130,7 @@ class TestAcWorkspace:
         temp_workspace.export_project(project_name, str(repo_path))
         assert_dependency_platforms(repo_path / f".ac_{project_name}", version, arm64_enabled=False)
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0", "8.1"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_import_project(self, temp_workspace, tmp_path, monkeypatch, version):
         project_name = "test_project"
         repo_path = tmp_path / "test_repo"
@@ -402,7 +429,7 @@ class TestGenerateProjectHash:
         assert h1 != h2
 
 class TestProjectHashInTemplates:
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_project_hash_in_config(self, temp_workspace, version):
         project = temp_workspace.create_project("hash_test", make_create_args(version=version))
         project_hash = project.get_project_hash()
@@ -414,7 +441,7 @@ class TestProjectHashInTemplates:
         assert _version_supports_project_hash(version) is False
         assert project.get_project_hash() == ""
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_no_hash_token_remains_in_files(self, temp_workspace, version):
         temp_workspace.create_project("myhashproj", make_create_args(version=version))
         project_path = os.path.join(temp_workspace._get_ac_directory_path(), "myhashproj")
@@ -424,7 +451,7 @@ class TestProjectHashInTemplates:
                     content = f.read()
                 assert REPLACE_TOKEN_HASH not in content, f"Token {REPLACE_TOKEN_HASH} still present in {fname}"
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_hash_present_in_compose_files(self, temp_workspace, version):
         project = temp_workspace.create_project("hashcomp", make_create_args(version=version))
         project_hash = project.get_project_hash()
@@ -460,17 +487,17 @@ class TestAcProjectAttributes:
 
 
 class TestIsVersionSupported:
-    @pytest.mark.parametrize("version", ["7.6", "7.7", "8.0", "9.0"])
+    @pytest.mark.parametrize("version", ["7.6", "7.6.28", "8.1", "8.1.3"])
     def test_supported_versions(self, version):
-        assert _is_version_supported(version) is True
+        assert is_version_supported(version) is True
 
-    @pytest.mark.parametrize("version", ["6.1", "6.2", "7.0", "7.1", "7.2", "7.3", "7.4", "7.5"])
+    @pytest.mark.parametrize("version", ["6.1", "6.2", "7.0", "7.1", "7.2", "7.3", "7.4", "7.5", "8.0", "8.0.10", "9.0"])
     def test_unsupported_versions(self, version):
-        assert _is_version_supported(version) is False
+        assert is_version_supported(version) is False
 
     def test_invalid_version_returns_false(self):
-        assert _is_version_supported("invalid") is False
-        assert _is_version_supported("") is False
+        assert is_version_supported("invalid") is False
+        assert is_version_supported("") is False
 
 
 class TestValidateProjectName:

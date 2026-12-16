@@ -12,6 +12,7 @@ from enum import Enum
 import datetime
 from arches_containers.utils.logger import AcOutputManager
 from arches_containers.utils.status import has_running_project_containers
+from arches_containers.utils.supported_versions import is_version_supported
 
 AC_DIRECTORY_NAME = ".arches_containers"
 
@@ -95,11 +96,6 @@ def _version_supports_project_hash(arches_version: str) -> bool:
     except (ValueError, AttributeError, IndexError):
         return False
     return (major, minor) >= (7, 6)
-
-
-def _is_version_supported(arches_version: str) -> bool:
-    """Return True for Arches versions that are actively maintained (>= 7.6)."""
-    return _version_supports_project_hash(arches_version)
 
 
 def _generate_project_hash(project_path: str) -> str:
@@ -464,7 +460,7 @@ class AcWorkspace:
         '''
         Returns a list of dicts sorted newest-first:
             {"version": str, "display_name": str}
-        where display_name appends " (unsupported)" for versions < 7.6.
+        where display_name appends " (unsupported)" for legacy templates.
         '''
         versions = []
         for entry in os.scandir(TEMPLATE_PATH):
@@ -474,7 +470,7 @@ class AcWorkspace:
         return [
             {
                 "version": v,
-                "display_name": v if _is_version_supported(v) else f"{v} (unsupported)",
+                "display_name": v if is_version_supported(v) else f"{v} (unsupported)",
             }
             for v in versions
         ]

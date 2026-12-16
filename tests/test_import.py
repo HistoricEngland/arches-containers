@@ -9,6 +9,29 @@ from arches_containers.main import main
 from arches_containers.utils.workspace import AcWorkspace
 
 
+def test_import_existing_arches_8_0_export_keeps_hash_support(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    workspace = AcWorkspace()
+    repo_path = tmp_path / "legacy-project"
+    export_path = repo_path / ".ac_legacy_project"
+    export_path.mkdir(parents=True)
+    (export_path / "config.json").write_text(
+        json.dumps({"project_name": "legacy_project", "arches_version": "8.0", "project_hash": "abcde"}),
+        encoding="utf-8",
+    )
+    (export_path / "docker-compose.yml").write_text(
+        "services:\n  web:\n    container_name: web-abcde\n", encoding="utf-8"
+    )
+
+    workspace.import_project("legacy_project", str(repo_path), target_hash="12345")
+
+    project = workspace.get_project("legacy_project")
+    assert project["arches_version"] == "8.0"
+    assert project.get_project_hash() == "12345"
+    compose_path = tmp_path / ".arches_containers" / "legacy_project" / "docker-compose.yml"
+    assert "container_name: web-12345" in compose_path.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "repo_directory", ["test-project", "custom-repo", "test_project", "nested/test-project"]
 )
