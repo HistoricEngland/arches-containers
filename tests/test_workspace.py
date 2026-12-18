@@ -3,8 +3,13 @@ import os
 import shutil
 import json
 import platform
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
+from arches_containers.utils.supported_versions import (
+    SUPPORTED_ARCHES_VERSIONS,
+    is_version_supported,
+)
 from arches_containers.utils.workspace import (
     AcWorkspace, 
     AcSettings, 
@@ -14,7 +19,7 @@ from arches_containers.utils.workspace import (
     REPLACE_TOKEN_HASH,
     _generate_project_hash,
     _version_supports_project_hash,
-    _is_version_supported,
+    validate_project_name,
 )
 
 
@@ -41,20 +46,53 @@ def workspace_with_project(temp_workspace):
     temp_workspace.create_project(project_name, make_create_args())
     return temp_workspace, project_name
 
-def get_platform_line(yaml_path):
-    if not os.path.exists(yaml_path):
-        return None
-    with open(yaml_path) as f:
-        for line in f:
-            if 'platform:' in line:
-                return line.rstrip('\n')
-    return None
+def assert_dependency_platforms(project_path, version, *, arm64_enabled):
+    for filename in ("docker-compose-dependencies.yml", "docker-compose-persist-dependencies.yml"):
+        with open(os.path.join(project_path, filename)) as f:
+            services = re.split(r"^    [\w-]+:[ \t]*$", f.read(), flags=re.MULTILINE)
+
+        def platform_lines(name):
+            service, = [
+                block for block in services
+                if f"      container_name: {name}-" in block
+            ]
+            return re.findall(r"^      (#?platform: [^\n]+)$", service, flags=re.MULTILINE)
+
+        assert platform_lines("db") == ["platform: linux/amd64"], filename
+        expected = []
+        if version.startswith("8.") or version == "7.6":
+            expected = ["platform: linux/arm64" if arm64_enabled else "#platform: linux/arm64"]
+        assert platform_lines("elasticsearch") == expected, filename
 
 class TestAcWorkspace:
     def test_workspace_creation(self, temp_workspace):
         assert os.path.exists(os.path.join(temp_workspace.path, AC_DIRECTORY_NAME))
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    def test_available_versions_exclude_removed_template(self, temp_workspace):
+        versions = {
+            entry["version"]: entry["display_name"]
+            for entry in temp_workspace.list_available_versions()
+        }
+        assert "8.0" not in versions
+        assert set(SUPPORTED_ARCHES_VERSIONS) <= versions.keys()
+        assert all(versions[version] == version for version in SUPPORTED_ARCHES_VERSIONS)
+        assert versions["7.5"] == "7.5 (unsupported)"
+
+    def test_cli_create_rejects_removed_template(self, temp_workspace, monkeypatch, capsys):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["act", "create", "-p", "removed_template", "-v", "8.0"])
+
+        with pytest.raises(SystemExit) as error:
+            main()
+
+        assert error.value.code == 1
+        assert "Arches version 8.0 not supported." in capsys.readouterr().out
+        assert not os.path.exists(
+            os.path.join(temp_workspace.path, AC_DIRECTORY_NAME, "removed_template")
+        )
+
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_create_project(self, temp_workspace, monkeypatch, version):
         args = make_create_args(version=version, organization="archesproject", branch="main")
         # Simulate arm64
@@ -64,21 +102,16 @@ class TestAcWorkspace:
         assert project["arches_repo_organization"] == "archesproject"
         assert project["arches_repo_branch"] == "main"
         assert project[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "test-project"
-        # Check platform line uncommented for arm64 if present
-        compose_path = os.path.join(temp_workspace._get_ac_directory_path(), "test_project", "docker-compose-dependencies.yml")
-        line = get_platform_line(compose_path)
-        if line is not None:
-            assert line.strip().startswith("platform: linux/arm64") or line.strip().startswith("#platform: linux/arm64")
+        project_path = os.path.join(temp_workspace._get_ac_directory_path(), "test_project")
+        assert_dependency_platforms(project_path, version, arm64_enabled=True)
         # Simulate amd64
         monkeypatch.setattr(platform, "machine", lambda: "x86_64")
         project2 = temp_workspace.create_project("test_project2", args)
         assert project2[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "test-project2"
-        compose_path2 = os.path.join(temp_workspace._get_ac_directory_path(), "test_project2", "docker-compose-dependencies.yml")
-        line2 = get_platform_line(compose_path2)
-        if line2 is not None:
-            assert line2.strip().startswith("#platform: linux/arm64")
+        project_path2 = os.path.join(temp_workspace._get_ac_directory_path(), "test_project2")
+        assert_dependency_platforms(project_path2, version, arm64_enabled=False)
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_create_project_with_custom_repo_name(self, temp_workspace, version):
         project = temp_workspace.create_project(
             "test_project",
@@ -87,37 +120,49 @@ class TestAcWorkspace:
 
         assert project[AcProjectAttributes.PROJECT_REPO_DIRECTORY.value] == "custom-repo"
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
-    def test_export_project(self, workspace_with_project, tmp_path, monkeypatch, version):
-        workspace, project_name = workspace_with_project
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
+    def test_export_project(self, temp_workspace, tmp_path, monkeypatch, version):
+        project_name = "test_project"
         repo_path = tmp_path / "test_repo"
         repo_path.mkdir()
-        # Simulate arm64
         monkeypatch.setattr(platform, "machine", lambda: "arm64")
-        workspace.export_project(project_name, str(repo_path))
-        exported_compose = os.path.join(repo_path, f".ac_{project_name}", "docker-compose-dependencies.yml")
-        line = get_platform_line(exported_compose)
-        if line is not None:
-            assert line.strip().startswith("#platform: linux/arm64")
+        temp_workspace.create_project(project_name, make_create_args(version=version))
+        temp_workspace.export_project(project_name, str(repo_path))
+        assert_dependency_platforms(repo_path / f".ac_{project_name}", version, arm64_enabled=False)
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
-    def test_import_project(self, workspace_with_project, tmp_path, monkeypatch, version):
-        workspace, project_name = workspace_with_project
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
+    def test_import_project(self, temp_workspace, tmp_path, monkeypatch, version):
+        project_name = "test_project"
         repo_path = tmp_path / "test_repo"
         repo_path.mkdir()
-        # First export the project
-        workspace.export_project(project_name, str(repo_path))
-        # Delete original project
-        workspace.delete_project(project_name)
-        # Simulate arm64
+        monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+        temp_workspace.create_project(project_name, make_create_args(version=version))
+        temp_workspace.export_project(project_name, str(repo_path))
+        temp_workspace.delete_project(project_name)
         monkeypatch.setattr(platform, "machine", lambda: "arm64")
-        # Import project back
+        temp_workspace.import_project(project_name, str(repo_path), new_hash=False)
+        assert project_name in temp_workspace.list_projects()
+        project_path = os.path.join(temp_workspace._get_ac_directory_path(), project_name)
+        assert_dependency_platforms(project_path, version, arm64_enabled=True)
+
+    def test_import_project_rewrites_paths_when_repo_dir_differs_from_project_name(self, workspace_with_project, tmp_path):
+        """Importing from a directory whose name differs from project_name (e.g. act-configs structure)
+        should correctly rewrite YAML paths to /.arches_containers/<project_name>."""
+        workspace, project_name = workspace_with_project
+        # Use a directory name that does NOT match project_name, simulating act-configs layout
+        repo_path = tmp_path / "arches-her"
+        repo_path.mkdir()
+
+        workspace.export_project(project_name, str(repo_path))
+        workspace.delete_project(project_name)
         workspace.import_project(project_name, str(repo_path), new_hash=False)
-        assert project_name in workspace.list_projects()
-        compose_path = os.path.join(workspace._get_ac_directory_path(), project_name, "docker-compose-dependencies.yml")
-        line = get_platform_line(compose_path)
-        if line is not None:
-            assert line.strip().startswith("platform: linux/arm64")
+
+        compose_path = os.path.join(workspace._get_ac_directory_path(), project_name, "docker-compose.yml")
+        if os.path.exists(compose_path):
+            with open(compose_path) as f:
+                content = f.read()
+            assert f"/.arches_containers/{project_name}" in content
+            assert f"/arches-her/.ac_{project_name}" not in content
 
     def test_import_project_rewrites_paths_when_repo_dir_differs_from_project_name(self, workspace_with_project, tmp_path):
         """Importing from a directory whose name differs from project_name (e.g. act-configs structure)
@@ -403,7 +448,7 @@ class TestGenerateProjectHash:
         assert h1 != h2
 
 class TestProjectHashInTemplates:
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_project_hash_in_config(self, temp_workspace, version):
         project = temp_workspace.create_project("hash_test", make_create_args(version=version))
         project_hash = project.get_project_hash()
@@ -415,7 +460,7 @@ class TestProjectHashInTemplates:
         assert _version_supports_project_hash(version) is False
         assert project.get_project_hash() == ""
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_no_hash_token_remains_in_files(self, temp_workspace, version):
         temp_workspace.create_project("myhashproj", make_create_args(version=version))
         project_path = os.path.join(temp_workspace._get_ac_directory_path(), "myhashproj")
@@ -425,7 +470,7 @@ class TestProjectHashInTemplates:
                     content = f.read()
                 assert REPLACE_TOKEN_HASH not in content, f"Token {REPLACE_TOKEN_HASH} still present in {fname}"
 
-    @pytest.mark.parametrize("version", ["7.6", "8.0"])
+    @pytest.mark.parametrize("version", SUPPORTED_ARCHES_VERSIONS)
     def test_hash_present_in_compose_files(self, temp_workspace, version):
         project = temp_workspace.create_project("hashcomp", make_create_args(version=version))
         project_hash = project.get_project_hash()
@@ -461,14 +506,89 @@ class TestAcProjectAttributes:
 
 
 class TestIsVersionSupported:
-    @pytest.mark.parametrize("version", ["7.6", "7.7", "8.0", "9.0"])
+    @pytest.mark.parametrize("version", ["7.6", "7.6.28", "8.1", "8.1.3"])
     def test_supported_versions(self, version):
-        assert _is_version_supported(version) is True
+        assert is_version_supported(version) is True
 
-    @pytest.mark.parametrize("version", ["6.1", "6.2", "7.0", "7.1", "7.2", "7.3", "7.4", "7.5"])
+    @pytest.mark.parametrize("version", ["6.1", "6.2", "7.0", "7.1", "7.2", "7.3", "7.4", "7.5", "8.0", "8.0.10", "9.0"])
     def test_unsupported_versions(self, version):
-        assert _is_version_supported(version) is False
+        assert is_version_supported(version) is False
 
     def test_invalid_version_returns_false(self):
-        assert _is_version_supported("invalid") is False
-        assert _is_version_supported("") is False
+        assert is_version_supported("invalid") is False
+        assert is_version_supported("") is False
+
+
+class TestValidateProjectName:
+    @pytest.mark.parametrize(
+        "raw_name,expected",
+        [
+            ("my_project", "my_project"),
+            ("My Arches Project", "my_arches_project"),
+            ("v81-143-test", "v81_143_test"),
+            ("a1", "a1"),
+        ],
+    )
+    def test_valid_project_names(self, raw_name, expected):
+        slugified, error = validate_project_name(raw_name)
+        assert slugified == expected
+        assert error is None
+
+    @pytest.mark.parametrize("raw_name", ["81_143_test", "76-143-node", "123", "1project"])
+    def test_leading_digit_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+        assert "starting with a letter" in error
+
+    @pytest.mark.parametrize("raw_name", [None, "", "   ", "!!!", "___"])
+    def test_empty_or_symbol_only_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+
+    @pytest.mark.parametrize("raw_name", ["class", "import", "def", "Return"])
+    def test_python_keyword_rejected(self, raw_name):
+        _, error = validate_project_name(raw_name)
+        assert error is not None
+        assert "reserved Python keyword" in error
+
+    @pytest.mark.parametrize("invalid_name", ["81_143_test", "class", "", "!!!"])
+    def test_create_project_rejects_invalid_name_without_creating_directory(self, temp_workspace, invalid_name):
+        with patch("arches_containers.utils.workspace.AcOutputManager.fail", side_effect=SystemExit(1)) as mock_fail:
+            with pytest.raises(SystemExit):
+                temp_workspace.create_project(invalid_name, make_create_args(version="8.1"))
+
+        mock_fail.assert_called_once()
+        assert temp_workspace.list_projects() == []
+
+    def test_cli_create_rejects_invalid_flag_name_before_version_prompt(self, monkeypatch):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["arches-containers", "create", "-p", "81_143_test"])
+        with patch("arches_containers.main.AcWorkspace") as mock_workspace, \
+             patch("arches_containers.main.AcOutputManager") as mock_output, \
+             patch("arches_containers.main._interactive_project_select") as mock_select:
+            mock_output.fail.side_effect = SystemExit(1)
+
+            with pytest.raises(SystemExit):
+                main()
+
+            mock_output.fail.assert_called_once()
+            assert "81_143_test" in mock_output.fail.call_args[0][0]
+            mock_select.assert_not_called()
+            mock_workspace.return_value.create_project.assert_not_called()
+
+    def test_cli_create_interactive_reprompts_on_invalid_name(self, monkeypatch):
+        from arches_containers.main import main
+
+        monkeypatch.setattr("sys.argv", ["arches-containers", "create", "-v", "8.1"])
+        with patch("arches_containers.main.AcWorkspace") as mock_workspace, \
+             patch("arches_containers.main.AcOutputManager") as mock_output, \
+             patch("arches_containers.main._prompt_for_text", side_effect=["81_143_test", "v81_143_test"]):
+            mock_workspace.return_value.create_project.return_value.project_name = "v81_143_test"
+
+            main()
+
+            mock_output.failed_step.assert_called_once()
+            assert "81_143_test" in mock_output.failed_step.call_args[0][0]
+            mock_workspace.return_value.create_project.assert_called_once()
+            assert mock_workspace.return_value.create_project.call_args[0][0] == "v81-143-test"

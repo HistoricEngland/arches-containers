@@ -1,1 +1,3 @@
-AC_VERSION = "1.2.0"
+from importlib.metadata import version
+
+AC_VERSION = version("arches-containers")
