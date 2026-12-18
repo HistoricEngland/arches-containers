@@ -18,7 +18,7 @@ ENV DATA_ROOT=${APP_ROOT}_data
 ENV ARCHES_ROOT=${WEB_ROOT}/arches
 ENV WHEELS=/wheels
 ENV PYTHONUNBUFFERED=1
-ENV NODE_VERSION=20.14.0
+ENV NODE_VERSION=26.14.0
 
 # Get the pre-built python wheels from the build environment
 RUN mkdir ${WEB_ROOT}
@@ -51,7 +51,7 @@ RUN mkdir $NVM_DIR
 
 # install nvm
 # https://github.com/nvm-sh/nvm#install-script
-RUN curl --silent -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.4/install.sh | bash -
+RUN curl --silent -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash -
 
 # install node and npm
 RUN . $NVM_DIR/nvm.sh \

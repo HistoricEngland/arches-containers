@@ -1,4 +1,5 @@
 import argparse
+from difflib import get_close_matches
 from rich_argparse import RichHelpFormatter
 import os
 import webbrowser
@@ -6,7 +7,8 @@ from slugify import slugify
 from arches_containers import AC_VERSION as arches_containers_version
 from arches_containers.manage import compose_project, initialize_project, status, shell_container, logs_container
 import arches_containers.utils.arches_repo_helper as arches_repo_helper
-from arches_containers.utils.workspace import AcWorkspace, AcSettings, AcProject, AcProjectAttributes, _is_version_supported
+from arches_containers.utils.workspace import AcWorkspace, AcSettings, AcProject, AcProjectAttributes, validate_project_name
+from arches_containers.utils.supported_versions import is_version_supported
 from arches_containers.utils.create_launch_config import generate_launch_config
 from arches_containers.utils.logger import AcOutputManager
 from arches_containers.utils.remote_catalog import fetch_remote_catalog, download_config_to_tempdir, CATALOG_REPO
@@ -82,10 +84,10 @@ def _prompt_for_text(prompt):
 
 
 def _warn_if_project_unsupported(project_name, ac_project):
-    """Emit a one-line warning if the project uses an unsupported Arches version (< 7.6)."""
+    """Emit a warning if the project uses an Arches version not supported by ACT."""
     project_version = ac_project._config.get(AcProjectAttributes.PROJECT_ARCHES_VERSION.value, "")
-    if project_version and not _is_version_supported(project_version):
-        AcOutputManager.warn(f"Project '{project_name}' uses Arches version {project_version} which is no longer actively maintained.")
+    if project_version and not is_version_supported(project_version):
+        AcOutputManager.warn(f"Project '{project_name}' uses Arches version {project_version}, which is not supported by ACT.")
 
 
 def main():
@@ -95,7 +97,7 @@ def main():
     
     # Sub-parser for the create command
     parser_create = subparsers.add_parser("create", help="Create a new container project", formatter_class=parser.formatter_class)
-    parser_create.add_argument("-p", "--project_name", required=False, default=None, help="The name of the project. This value will be slugified to lowercase with underscore separators")
+    parser_create.add_argument("-p", "--project_name", required=False, default=None, help="The name of the project. This value will be slugified to lowercase with underscore separators and must start with a letter.")
     parser_create.add_argument("-v", "--version", "--ver", required=False, default=None, help="The arches version the project will be using (major.minor format)")
     parser_create.add_argument("-r", "--repo_name", help="The name of the local repository folder to create for the project. v7.6 and higher only.")
     parser_create.add_argument("-o", "--organization", default="archesproject", help="The GitHub organization of the arches repo (default: archesproject)")
@@ -154,7 +156,7 @@ def main():
 
     # Sub-parser for the import command
     parser_import = subparsers.add_parser("import", help="Import a project from a given repository folder", formatter_class=parser.formatter_class)
-    parser_import.add_argument("-p", "--project_name", required=False, default=None, help="The name of the project to import. If omitted, importable projects are discovered interactively.")
+    parser_import.add_argument("-p", "--project_name", required=False, default=None, help="The project name or its hyphenated equivalent. Without --repo_path, a unique repository folder name is also accepted. If omitted, importable projects are discovered interactively.")
     parser_import.add_argument("-r", "--repo_path", help="The path to the repository folder if different to the default.")
     import_hash_group = parser_import.add_mutually_exclusive_group()
     import_hash_group.add_argument("--new-hash", action="store_true", default=None, help="Generate a new hash after import.")
@@ -196,12 +198,22 @@ def main():
     if args.command == "create":
         if args.project_name is None:
             AcOutputManager.write("▶️  Create Project")
-            AcOutputManager.write("  Enter a project name (e.g. 'My Arches Project'). This will be slugified to lowercase with underscores (e.g. 'my_arches_project').")
-            entered = _prompt_for_text("  Project name: ")
-            if entered is None:
-                AcOutputManager.write("Creation cancelled.")
-                exit(0)
-            args.project_name = entered
+            AcOutputManager.write("  Enter a project name (e.g. 'My Arches Project'). This will be slugified to lowercase with underscores (e.g. 'my_arches_project') and must start with a letter.")
+            while True:
+                entered = _prompt_for_text("  Project name: ")
+                if entered is None:
+                    AcOutputManager.write("Creation cancelled.")
+                    exit(0)
+                _, error = validate_project_name(entered)
+                if error:
+                    AcOutputManager.failed_step(error)
+                    continue
+                args.project_name = entered
+                break
+        else:
+            _, error = validate_project_name(args.project_name)
+            if error:
+                AcOutputManager.fail(error)
         if args.version is None:
             version_items = ac_workspace.list_available_versions()
             AcOutputManager.write("  Select an Arches version for your project:")
@@ -217,8 +229,8 @@ def main():
             project = ac_workspace.create_project(project_name, args)
             if args.activate:
                 ac_settings.set_active_project(project.project_name)
-            if not _is_version_supported(args.version):
-                AcOutputManager.warn(f"Arches version {args.version} is no longer actively maintained, so this template may not work as expected and need manual adjustments to fix.")
+            if not is_version_supported(args.version):
+                AcOutputManager.warn(f"Arches version {args.version} is not supported by ACT, so this template may need manual adjustments to work.")
     # ========================================================================================================
     elif args.command in ["up", "down", "activate", "restart"]:
         if args.command == "restart":
@@ -387,6 +399,7 @@ def main():
     # ========================================================================================================
     elif args.command == "import":
         AcOutputManager.write("▶️  Import project")
+        requested_project_name = args.project_name
         if args.catalog:
             import shutil
             tmpdir = None
@@ -451,10 +464,72 @@ def main():
             match = next(d for d in discovered if d["display_name"] == selected)
             args.project_name = match["project_name"]
             import_repo_path = match["repo_path"]
+        elif args.repo_path:
+            import_repo_path = args.repo_path
+            if not os.path.isdir(os.path.join(import_repo_path, f".ac_{args.project_name}")):
+                args.project_name = slugify(args.project_name, separator="_")
         else:
-            import_repo_path = args.repo_path if args.repo_path else os.path.join(ac_workspace.path, args.project_name)
+            with AcOutputManager("... Discovering importable projects") as spinner:
+                AcOutputManager.text("... Discovering importable projects")
+                discovered = ac_workspace.discover_importable_projects()
+            matches = [
+                project for project in discovered
+                if project["project_name"] == args.project_name
+            ]
+            if not matches:
+                normalized_name = slugify(args.project_name, separator="_")
+                matches = [
+                    project for project in discovered
+                    if project["project_name"] == normalized_name
+                ]
+            if not matches:
+                matches = [
+                    project for project in discovered
+                    if os.path.basename(project["repo_path"]) == args.project_name
+                ]
+            if len(matches) > 1:
+                repo_paths = "\n".join(
+                    f"    {project['project_name']}\n      {project['repo_path']}" for project in matches
+                )
+                AcOutputManager.fail(
+                    f"Multiple importable projects named '{args.project_name}' found.\n\n"
+                    f"  Matching exports:\n{repo_paths}\n\n"
+                    "  Select a project and repository:\n"
+                    "    act import -p <project_name> --repo_path <path>"
+                )
+                exit(1)
+            if matches:
+                args.project_name = matches[0]["project_name"]
+                import_repo_path = matches[0]["repo_path"]
+            else:
+                import_repo_path = os.path.join(ac_workspace.path, args.project_name)
+                config_path = os.path.join(import_repo_path, f".ac_{args.project_name}", "config.json")
+                if not os.path.isfile(config_path):
+                    names = sorted({project["project_name"] for project in discovered})
+                    suggestions = get_close_matches(normalized_name, names)
+                    hint = ""
+                    if suggestions:
+                        hint = "\n\n  Did you mean?\n" + "\n".join(
+                            f"    act import -p {name}" for name in suggestions
+                        )
+                    AcOutputManager.fail(
+                        f"No exported config matches '{requested_project_name}' as a project or repository name.\n\n"
+                        "  Expected export:\n"
+                        "    .ac_<project_name>/config.json\n\n"
+                        f"  Checked path:\n    {config_path}"
+                        f"{hint}\n\n"
+                        "  Select from available projects:\n"
+                        "    act import\n\n"
+                        "  Or specify the project and repository:\n"
+                        "    act import -p <project_name> --repo_path <path>"
+                    )
+                    exit(1)
         if not args.catalog:
             repo_path = args.repo_path if args.repo_path else import_repo_path
+            if requested_project_name and requested_project_name != args.project_name:
+                AcOutputManager.write(
+                    f"Resolved '{requested_project_name}' to project '{args.project_name}' in '{repo_path}'."
+                )
             prompt_default = True if args.yes else False if args.no else None
             AcOutputManager.write("... Importing project")
             ac_workspace.import_project(

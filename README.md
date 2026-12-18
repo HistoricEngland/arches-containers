@@ -16,6 +16,16 @@ These arches-container projects can be shared with others or stored in a version
 
 It can also be used to generate VSCode debug configurations to allow debugging code inside the containers.
 
+## Requirements
+
+- **Python 3.9 or later**, with `pip` to install Arches Containers.
+- **Git**, with the `git` command available on your `PATH` so Arches Containers can clone and manage repositories.
+- **Docker with Docker Compose**, or a compatible alternative that provides the `docker` and `docker compose` commands. The container engine must be running when you use `act up`.
+
+> ℹ️ - Some dependencies require the use of amd64 images, so if you are running Apple Silicon or other arm based devices you will need to ensure that you have enabled x86 support in your container engine.
+> 
+> Apple Silicon user may also wish to set the default platform environment variable as amd64 using `export DOCKER_DEFAULT_PLATFORM=linux/amd64` or adding it to your default .bashrc or .zshrc file (see [Docker documentation](https://docs.docker.com/reference/cli/docker/#environment-variables)).
+
 ## Installation
 
 Throughout the documentation, the concept of a **_workspace_** is mentioned. This is the root working directory where the Arches projects and core repos sit.
@@ -100,8 +110,8 @@ cd /path/to/workspace
 act create -p <project_name> -v <version> [-r <repo_name>] [-o <organization>] [--activate]
 ```
 
-- `-p`, `--project_name`: The name of the project. This value will be slugified to lowercase with underscore separators. If omitted, you will be prompted to enter one.
-- `-v`, `--version`, `--ver`: The Arches version the project will be using (major.minor format). If omitted, you will be presented with a list of available versions sourced from the bundled templates, sorted newest-first. Unsupported versions are labelled.
+- `-p`, `--project_name`: The name of the project. This value will be slugified to lowercase with underscore separators and must be a valid Python identifier starting with a letter (a-z). If omitted, you will be prompted to enter one.
+- `-v`, `--version`, `--ver`: The Arches version the project will be using (major.minor format). If omitted, you will be presented with a list of available versions sourced from the bundled templates, sorted newest-first. Legacy templates are selectable and labelled as unsupported. Versions without a bundled template cannot be used to create a project.
 - `-r`, `--repo_name`: The name of the local repository folder to create for the project. v7.6 and higher only.
 - `-o`, `--organization`: The GitHub organization of the Arches repo (default: archesproject).
 - `--activate`: Activate the project after creation. If it is the first project then it will be activated by default.
@@ -279,12 +289,18 @@ Or pass arguments directly:
 act import [-p <project_name>] [-r <repo_path>] [--new-hash | --hash <abc12>] [--yes|--no]
 ```
 
-- `-p`, `--project_name`: The name of the project to import. If omitted, importable projects are discovered interactively.
-- `-r`, `--repo_path`: The path to the repository folder if different to the default.
+- `-p`, `--project_name`: The project name or its hyphenated equivalent. Without `--repo_path`, a unique repository folder name is also accepted. If omitted, importable projects are discovered interactively.
+- `-r`, `--repo_path`: Explicitly select the repository folder, bypassing discovery when `-p` is also provided.
 - `--new-hash`: Generate a new hash for the imported project.
 - `--hash`: Set an explicit 5-character lowercase hexadecimal hash for the imported project.
 - `--yes`: Answer yes to all import prompts (non-interactive mode).
 - `--no`: Answer no to all import prompts (non-interactive mode).
+
+The repository folder does not need to match the project name. For example, `act import -p my_project` can discover `my-project/.ac_my_project/config.json`, including in nested folders. If multiple repositories export the same project name, pass `--repo_path` to select one. Timestamped export backups are excluded from discovery.
+
+Named imports try the exact project name first, then its snake-case equivalent, then the actual repository folder name. For example, `act import -p mariner-proj` resolves to the project in `mariner-proj/.ac_mariner_proj/config.json` and imports it as `mariner_proj`. The resolved name and path are shown before importing. Resolution uses exported configs and filesystem paths, so older configs do not need a `project_repo_directory` attribute.
+
+If a value matches multiple exports, the CLI lists their project names and paths and requires an explicit project name and `--repo_path`. If no matching config is found, it reports the problem and suggests similar project names where available. Suggestions are never imported automatically, even with `--yes`.
 
 If neither `--new-hash` nor `--hash` is passed, the CLI prompts whether to generate a new hash. This helps avoid accidental collisions with another running environment using the same Docker resource names.
 
