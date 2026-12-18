@@ -28,6 +28,7 @@ services:
     elasticsearch-{{project_urlsafe}}-{{project_hash}}:
       container_name: elasticsearch-{{project_urlsafe}}-{{project_hash}}
       image: docker.elastic.co/elasticsearch/elasticsearch:8.10.4
+      #platform: linux/arm64
       volumes:
         #- ../../elasticsearch_data_{{project}}:/usr/share/elasticsearch/data
         - elasticsearch-data-{{project_hash}}:/usr/share/elasticsearch/data
