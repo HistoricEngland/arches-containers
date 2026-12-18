@@ -60,7 +60,7 @@ def assert_dependency_platforms(project_path, version, *, arm64_enabled):
 
         assert platform_lines("db") == ["platform: linux/amd64"], filename
         expected = []
-        if version.startswith("8."):
+        if version.startswith("8.") or version == "7.6":
             expected = ["platform: linux/arm64" if arm64_enabled else "#platform: linux/arm64"]
         assert platform_lines("elasticsearch") == expected, filename
 
