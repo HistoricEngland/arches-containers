@@ -7,7 +7,7 @@ name = "arches-containers"
 version = "1.1.3"
 description = "A Python developer tool for creating Arches development environments, with templates for Arches 7.6 and 8.1 and legacy templates for Arches 6.1 through 7.5."
 requires-python = ">=3.9"
-license = { text = "AGPL-3.0-only" }
+license = "AGPL-3.0-only"
 keywords = ["arches", "development", "containers"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
