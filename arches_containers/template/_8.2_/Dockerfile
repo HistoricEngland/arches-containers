@@ -39,7 +39,7 @@ RUN apt-get update && \
         build-essential \
         mime-support \
         libgdal-dev \
-        postgresql-client-14 \
+        postgresql-client-18 \
         dos2unix \
         wait-for-it \
     && apt-get clean \
